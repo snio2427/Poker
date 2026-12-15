@@ -1,13 +1,15 @@
 /**
  * Mobile Camera & Screenshot Card Reader (HTML5 Video/Canvas + localStorage)
- * Supports live rear camera viewfinder alignment, photo capture, moiré smoothing,
- * white-balance-resilient chroma matching, and Rank+Suit NCC template matching.
+ * Features:
+ *  - Automatic white/bright card rectangle detection & Hero/Board assignment
+ *  - Built-in Rank+Suit template seeding for out-of-the-box recognition
+ *  - Live rear camera viewfinder alignment, moiré smoothing, & chroma matching
  */
 (function (global) {
   "use strict";
 
-  const STORAGE_PREFIX = "poker_mobile_reader_v2_";
-  const ACTIVE_PROFILE_KEY = "poker_mobile_reader_active_v2";
+  const STORAGE_PREFIX = "poker_mobile_reader_v3_";
+  const ACTIVE_PROFILE_KEY = "poker_mobile_reader_active_v3";
   const NORM_W = 36;
   const NORM_H = 48;
   const RANK_SPLIT_Y = 25;
@@ -35,17 +37,78 @@
     };
   }
 
+  function seedBuiltInTemplates(profile, overwrite = false) {
+    if (typeof document === "undefined") return profile;
+    const ranks = [
+      ["A", "A"], ["K", "K"], ["Q", "Q"], ["J", "J"], ["T", "10"],
+      ["9", "9"], ["8", "8"], ["7", "7"], ["6", "6"], ["5", "5"],
+      ["4", "4"], ["3", "3"], ["2", "2"],
+    ];
+    const suits = [
+      ["s", "♠", "#111827"],
+      ["h", "♥", "#DC2626"],
+      ["d", "♦", "#DC2626"],
+      ["c", "♣", "#111827"],
+    ];
+
+    const off = document.createElement("canvas");
+    off.width = NORM_W;
+    off.height = NORM_H;
+    const ctx = off.getContext("2d", { willReadFrequently: true });
+
+    for (const [rKey, rText] of ranks) {
+      if (!overwrite && profile.rankTemplates[rKey]) continue;
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillRect(0, 0, NORM_W, NORM_H);
+      ctx.fillStyle = "#111827";
+      ctx.font = rText === "10" ? "bold 19px Arial, sans-serif" : "bold 22px Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(rText, NORM_W / 2, 13);
+      const data = ctx.getImageData(0, 0, NORM_W, RANK_SPLIT_Y).data;
+      const gray = new Array(NORM_W * RANK_SPLIT_Y);
+      for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
+        gray[p] = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+      }
+      profile.rankTemplates[rKey] = gray;
+    }
+
+    const suitH = NORM_H - RANK_SPLIT_Y;
+    for (const [sKey, sSym, sCol] of suits) {
+      if (!overwrite && profile.suitTemplates[sKey]) continue;
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillRect(0, 0, NORM_W, NORM_H);
+      ctx.fillStyle = sCol;
+      ctx.font = "21px Arial, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(sSym, NORM_W / 2, RANK_SPLIT_Y + suitH / 2);
+      const data = ctx.getImageData(0, RANK_SPLIT_Y, NORM_W, suitH).data;
+      const rgb = new Array(NORM_W * suitH * 3);
+      for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
+        rgb[j] = data[i] / 255;
+        rgb[j + 1] = data[i + 1] / 255;
+        rgb[j + 2] = data[i + 2] / 255;
+      }
+      profile.suitTemplates[sKey] = rgb;
+    }
+    return profile;
+  }
+
   function defaultProfile(name = "camera") {
-    return {
+    const prof = {
       name,
-      threshold: 0.68,
+      threshold: 0.65,
       cameraSmooth: true,
+      autoDetect: name === "camera",
+      cropMode: "corner", // "corner" (top-left index) or "full"
       regions: name === "camera" ? getDefaultCameraRegions() : {},
-      cardTemplates: {},  // "As" -> number[] (NORM_H * NORM_W * 3)
-      rankTemplates: {},  // "A"  -> number[] (RANK_SPLIT_Y * NORM_W)
-      suitTemplates: {},  // "s"  -> number[] ((NORM_H - RANK_SPLIT_Y) * NORM_W * 3)
-      emptyTemplates: {}, // slotKey -> number[]
+      cardTemplates: {},
+      rankTemplates: {},
+      suitTemplates: {},
+      emptyTemplates: {},
     };
+    return seedBuiltInTemplates(prof, true);
   }
 
   function getActiveProfileName() {
@@ -68,7 +131,8 @@
       const raw = localStorage.getItem(STORAGE_PREFIX + profName);
       if (!raw) return defaultProfile(profName);
       const parsed = JSON.parse(raw);
-      return { ...defaultProfile(profName), ...parsed, name: profName };
+      const merged = { ...defaultProfile(profName), ...parsed, name: profName };
+      return seedBuiltInTemplates(merged, false);
     } catch (_e) {
       return defaultProfile(profName);
     }
@@ -110,6 +174,180 @@
       }
     }
     return out;
+  }
+
+  /**
+   * Automatically detect bright rectangular playing-card faces in an image or video frame.
+   * Returns { regions, cardOutlines } in normalized [0..1] coordinates.
+   */
+  function detectCardBoxesInSource(source, cropMode = "corner") {
+    const sw = source.videoWidth || source.naturalWidth || source.width;
+    const sh = source.videoHeight || source.naturalHeight || source.height;
+    if (!sw || !sh) return { regions: {}, cardOutlines: [] };
+
+    const scanW = 320;
+    const scanH = Math.max(80, Math.round((sh / sw) * scanW));
+    const off = document.createElement("canvas");
+    off.width = scanW;
+    off.height = scanH;
+    const ctx = off.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0, scanW, scanH);
+    const data = ctx.getImageData(0, 0, scanW, scanH).data;
+
+    const totalPx = scanW * scanH;
+    const lum = new Uint8Array(totalPx);
+    const sat = new Uint8Array(totalPx);
+    let lumSum = 0;
+    for (let i = 0, p = 0; p < totalPx; i += 4, p++) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const y = (77 * r + 150 * g + 29 * b) >> 8;
+      const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      lum[p] = y;
+      sat[p] = mx - mn;
+      lumSum += y;
+    }
+
+    const meanY = lumSum / totalPx;
+    const yThresh = Math.max(132, Math.min(205, Math.round(meanY + 26)));
+    const mask = new Uint8Array(totalPx);
+    for (let p = 0; p < totalPx; p++) {
+      if (lum[p] >= yThresh && sat[p] <= 88) mask[p] = 1;
+    }
+
+    // 4-connected components BFS
+    const visited = new Uint8Array(totalPx);
+    const queue = new Int32Array(totalPx);
+    const rawBoxes = [];
+
+    for (let p = 0; p < totalPx; p++) {
+      if (!mask[p] || visited[p]) continue;
+      let head = 0, tail = 0;
+      queue[tail++] = p;
+      visited[p] = 1;
+
+      let minX = scanW, maxX = 0, minY = scanH, maxY = 0, count = 0;
+      while (head < tail) {
+        const cur = queue[head++];
+        const cx = cur % scanW;
+        const cy = (cur / scanW) | 0;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+        count++;
+
+        if (cx > 0) {
+          const n = cur - 1;
+          if (mask[n] && !visited[n]) { visited[n] = 1; queue[tail++] = n; }
+        }
+        if (cx + 1 < scanW) {
+          const n = cur + 1;
+          if (mask[n] && !visited[n]) { visited[n] = 1; queue[tail++] = n; }
+        }
+        if (cy > 0) {
+          const n = cur - scanW;
+          if (mask[n] && !visited[n]) { visited[n] = 1; queue[tail++] = n; }
+        }
+        if (cy + 1 < scanH) {
+          const n = cur + scanW;
+          if (mask[n] && !visited[n]) { visited[n] = 1; queue[tail++] = n; }
+        }
+      }
+
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const boxArea = bw * bh;
+      const areaFrac = boxArea / totalPx;
+      if (areaFrac < 0.005 || areaFrac > 0.22) continue;
+      if (bw > scanW * 0.52 || bh > scanH * 0.55) continue;
+      const fillRatio = count / boxArea;
+      if (fillRatio < 0.45) continue;
+      const aspect = bw / bh;
+      if (aspect < 0.38 || aspect > 1.95) continue;
+
+      const rx = minX / scanW;
+      const ry = minY / scanH;
+      const rw = bw / scanW;
+      const rh = bh / scanH;
+
+      // Split touching side-by-side hole cards if wide blob
+      if (aspect >= 1.12) {
+        rawBoxes.push({ rx, ry, rw: rw * 0.50, rh, cy: ry + rh / 2, cx: rx + rw * 0.25 });
+        rawBoxes.push({ rx: rx + rw * 0.50, ry, rw: rw * 0.50, rh, cy: ry + rh / 2, cx: rx + rw * 0.75 });
+      } else {
+        rawBoxes.push({ rx, ry, rw, rh, cy: ry + rh / 2, cx: rx + rw / 2 });
+      }
+    }
+
+    if (!rawBoxes.length) return { regions: {}, cardOutlines: [] };
+
+    // Keep at most 7 largest plausible card rectangles
+    const cards = rawBoxes
+      .sort((a, b) => (b.rw * b.rh) - (a.rw * a.rh))
+      .slice(0, 7);
+
+    // Cluster into Hero (bottom row) vs Board (upper/middle row)
+    const byY = cards.slice().sort((a, b) => a.cy - b.cy);
+    let maxGap = 0, gapIdx = -1;
+    for (let i = 0; i < byY.length - 1; i++) {
+      const gap = byY[i + 1].cy - byY[i].cy;
+      if (gap > maxGap) { maxGap = gap; gapIdx = i; }
+    }
+
+    let heroCards = [];
+    let boardCards = [];
+    if (maxGap > 0.13 && gapIdx >= 0) {
+      const upper = byY.slice(0, gapIdx + 1);
+      const lower = byY.slice(gapIdx + 1);
+      if (lower.length <= 2) {
+        heroCards = lower.sort((a, b) => a.cx - b.cx);
+        boardCards = upper.sort((a, b) => a.cx - b.cx).slice(0, 5);
+      } else {
+        boardCards = upper.sort((a, b) => a.cx - b.cx).slice(0, 5);
+        heroCards = lower.sort((a, b) => a.cx - b.cx).slice(0, 2);
+      }
+    } else {
+      const avgCy = cards.reduce((s, c) => s + c.cy, 0) / cards.length;
+      if (cards.length <= 2 && avgCy > 0.52) {
+        heroCards = cards.slice().sort((a, b) => a.cx - b.cx);
+      } else {
+        boardCards = cards.slice().sort((a, b) => a.cx - b.cx).slice(0, 5);
+      }
+    }
+
+    const toCornerOrFull = (box) => {
+      if (cropMode === "full") {
+        return {
+          rx: Math.min(0.98, box.rx + box.rw * 0.05),
+          ry: Math.min(0.98, box.ry + box.rh * 0.05),
+          rw: Math.max(0.02, box.rw * 0.90),
+          rh: Math.max(0.02, box.rh * 0.90),
+        };
+      }
+      // Top-left Rank+Suit index area of a card
+      return {
+        rx: Math.min(0.98, box.rx + box.rw * 0.04),
+        ry: Math.min(0.98, box.ry + box.rh * 0.04),
+        rw: Math.max(0.02, box.rw * 0.42),
+        rh: Math.max(0.02, box.rh * 0.48),
+      };
+    };
+
+    const regions = {};
+    const cardOutlines = [];
+    heroCards.forEach((b, i) => {
+      const sk = "hero_" + i;
+      regions[sk] = toCornerOrFull(b);
+      cardOutlines.push({ slotKey: sk, ...b });
+    });
+    boardCards.forEach((b, i) => {
+      const sk = "board_" + i;
+      regions[sk] = toCornerOrFull(b);
+      cardOutlines.push({ slotKey: sk, ...b });
+    });
+
+    return { regions, cardOutlines };
   }
 
   function extractNormalizedPatch(source, reg, useSmooth = false) {
@@ -168,7 +406,6 @@
   }
 
   function colorSim(a, b) {
-    // Compare both RGB and luminance-invariant chroma (R-G, G-B) for camera lighting stability
     let rgbDiff = 0;
     let chromaDiff = 0;
     const pxCount = a.length / 3;
@@ -227,7 +464,7 @@
       if (sc > bestExact) { bestExact = sc; bestLabel = label; }
     }
 
-    const thresh = profile.threshold || 0.68;
+    const thresh = profile.threshold || 0.65;
     if (bestLabel && bestExact >= Math.max(0.84, thresh)) {
       return {
         slotKey,
@@ -327,6 +564,8 @@
     SLOT_KEYS,
     SLOT_LABELS_ZH,
     getDefaultCameraRegions,
+    seedBuiltInTemplates,
+    detectCardBoxesInSource,
     loadProfile,
     saveProfile,
     defaultProfile,

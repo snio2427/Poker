@@ -1,4 +1,4 @@
-const CACHE_NAME = "poker-ev-pwa-v2";
+const CACHE_NAME = "poker-ev-pwa-v3";
 const ASSETS = [
   "./",
   "./index.html",

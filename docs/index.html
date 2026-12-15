@@ -224,27 +224,35 @@
         <div id="profScreenshot" class="pill" data-prof="screenshot">🖼️ 截圖模式 (相簿)</div>
       </div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">
-        點「開啟後鏡頭」將撲克牌對準框線，按「拍照鎖定辨識」即可讀取（或開啟「即時連拍」自動追蹤）。首次使用某副撲克牌／牌桌時，請標記點數與花色建立樣板。
+        點「開啟後鏡頭」並開啟「自動找牌鎖定」，系統會自動追蹤畫面中的撲克牌並鎖定辨識（已內建通用 13 點數＋4 花色字型；若為特殊花紋牌面，可拍照後點「標記牌」微調一次即永久記住）。
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
         <button id="btnToggleCam" class="btn btn-gold btn-sm" type="button">📹 開啟後鏡頭</button>
         <button id="btnSnapCam" class="btn btn-green btn-sm" type="button" style="display:none;">📸 拍照鎖定辨識</button>
-        <label class="btn btn-blue btn-sm" style="cursor:pointer;">
+        <button id="btnAutoDetectNow" class="btn btn-blue btn-sm" type="button">🎯 自動找牌框選</button>
+        <label class="btn btn-sm" style="cursor:pointer;">
           📷 原生相機
           <input id="fileCameraCapture" type="file" accept="image/*" capture="environment" style="display:none;" />
         </label>
         <label class="btn btn-sm" style="cursor:pointer;">
-          📁 選相簿截圖
+          📁 選相簿
           <input id="fileScreenshot" type="file" accept="image/*" style="display:none;" />
         </label>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:11px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:11px;">
         <label style="display:flex;align-items:center;gap:4px;">
-          <input id="chkLiveScan" type="checkbox" /> 即時連拍辨識
+          <input id="chkAutoDetect" type="checkbox" checked /> 🎯 自動找牌鎖定
         </label>
         <label style="display:flex;align-items:center;gap:4px;">
-          <input id="chkCamSmooth" type="checkbox" checked /> 抗摩爾紋平滑
+          <input id="chkLiveScan" type="checkbox" checked /> ⚡ 即時連拍辨識
         </label>
+        <label style="display:flex;align-items:center;gap:4px;">
+          <input id="chkCamSmooth" type="checkbox" checked /> 抗摩爾紋
+        </label>
+        <select id="selectCropMode" style="background:var(--bg-elevated);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px;">
+          <option value="corner">辨識左上角 (標準撲克牌)</option>
+          <option value="full">辨識整張牌面 (大字體線上桌)</option>
+        </select>
         <button id="btnLoadDefaultBoxes" class="btn btn-sm" style="padding:4px 7px;font-size:11px;" type="button">📐 預設框</button>
         <button id="btnAutoAlignBoard" class="btn btn-sm" style="padding:4px 7px;font-size:11px;" type="button">📏 對齊公牌</button>
         <button id="btnClearShotProfile" class="btn btn-sm btn-red" style="padding:4px 7px;font-size:11px;" type="button">重設樣板</button>

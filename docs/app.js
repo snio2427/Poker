@@ -703,6 +703,7 @@
   let shotProfile = SR.loadProfile();
   let loadedShotSource = null; // HTMLImageElement or HTMLCanvasElement
   let lastShotResult = null;
+  let detectedOutlines = [];
   let draggingBox = null;
   let camStream = null;
   let liveScanTimer = null;
@@ -754,6 +755,20 @@
     }
   }
 
+  function applyAutoDetectOnSource(source) {
+    if (!source) return false;
+    const det = SR.detectCardBoxesInSource(source, shotProfile.cropMode || "corner");
+    detectedOutlines = det.cardOutlines || [];
+    if (Object.keys(det.regions).length > 0) {
+      shotProfile.regions = det.regions;
+      SR.saveProfile(shotProfile);
+      drawSnipCanvas();
+      return true;
+    }
+    drawSnipCanvas();
+    return false;
+  }
+
   function updateLiveScanLoop() {
     if (liveScanTimer) {
       clearInterval(liveScanTimer);
@@ -763,6 +778,9 @@
     liveScanTimer = setInterval(() => {
       const video = $("camVideo");
       if (!camStream || !video || video.readyState < 2) return;
+      if ($("chkAutoDetect").checked) {
+        applyAutoDetectOnSource(video);
+      }
       const resPack = SR.matchSource(shotProfile, video);
       lastShotResult = resPack;
       const h0 = resPack.results.hero_0 && resPack.results.hero_0.card;
@@ -772,10 +790,11 @@
         const r = resPack.results["board_" + i];
         if (r && r.card !== null) bCards.push(PE.cardToPretty(r.card));
       }
+      const lockInfo = detectedOutlines.length ? `已鎖定 ${detectedOutlines.length} 張牌｜` : "";
       const hTxt = (h0 !== null && h0 !== undefined ? PE.cardToPretty(h0) : "?") + " " +
                    (h1 !== null && h1 !== undefined ? PE.cardToPretty(h1) : "?");
-      $("liveDetectedText").textContent = `即時辨識：Hero [${hTxt}] ｜ 公牌 [${bCards.length ? bCards.join(" ") : "--"}]`;
-    }, 650);
+      $("liveDetectedText").textContent = `${lockInfo}Hero [${hTxt}] ｜ 公牌 [${bCards.length ? bCards.join(" ") : "--"}]`;
+    }, 600);
   }
 
   function snapVideoToFrame() {
@@ -787,7 +806,11 @@
     frameCanvas.getContext("2d").drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
     loadedShotSource = frameCanvas;
     stopCameraStream();
-    drawSnipCanvas();
+    if ($("chkAutoDetect").checked) {
+      applyAutoDetectOnSource(loadedShotSource);
+    } else {
+      drawSnipCanvas();
+    }
     runShotMatch();
   }
 
@@ -798,7 +821,11 @@
     const img = new Image();
     img.onload = () => {
       loadedShotSource = img;
-      drawSnipCanvas();
+      if ($("chkAutoDetect").checked) {
+        applyAutoDetectOnSource(loadedShotSource);
+      } else {
+        drawSnipCanvas();
+      }
       runShotMatch();
       URL.revokeObjectURL(url);
     };
@@ -810,6 +837,8 @@
     $("profCamera").classList.toggle("active", isCam);
     $("profScreenshot").classList.toggle("active", !isCam);
     $("chkCamSmooth").checked = !!shotProfile.cameraSmooth;
+    $("chkAutoDetect").checked = !!shotProfile.autoDetect;
+    $("selectCropMode").value = shotProfile.cropMode || "corner";
   }
 
   function initScreenshotModal() {
@@ -853,6 +882,32 @@
       else startCameraStream();
     });
     $("btnSnapCam").addEventListener("click", snapVideoToFrame);
+    $("btnAutoDetectNow").addEventListener("click", () => {
+      const src = loadedShotSource || (camStream ? $("camVideo") : null);
+      if (!src) {
+        alert("請先開啟後鏡頭或載入照片。");
+        return;
+      }
+      const ok = applyAutoDetectOnSource(src);
+      if (!ok) {
+        alert("未偵測到明確的白色牌面輪廓，建議稍微拉近鏡頭或讓牌面與桌面底色保持對比。");
+      } else {
+        runShotMatch();
+      }
+    });
+    $("chkAutoDetect").addEventListener("change", (e) => {
+      shotProfile.autoDetect = e.target.checked;
+      SR.saveProfile(shotProfile);
+    });
+    $("selectCropMode").addEventListener("change", (e) => {
+      shotProfile.cropMode = e.target.value;
+      SR.saveProfile(shotProfile);
+      const src = loadedShotSource || (camStream ? $("camVideo") : null);
+      if (src && $("chkAutoDetect").checked) {
+        applyAutoDetectOnSource(src);
+        runShotMatch();
+      }
+    });
     $("chkLiveScan").addEventListener("change", updateLiveScanLoop);
     $("chkCamSmooth").addEventListener("change", (e) => {
       shotProfile.cameraSmooth = e.target.checked;
@@ -993,6 +1048,23 @@
       canvas.width = Math.round(srcW * scale);
       canvas.height = Math.round(srcH * scale);
       ctx.drawImage(loadedShotSource, 0, 0, canvas.width, canvas.height);
+    }
+
+    // Draw auto-detected full card outlines in glowing green
+    if (detectedOutlines && detectedOutlines.length) {
+      ctx.save();
+      ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = "#22C55E";
+      ctx.lineWidth = 2;
+      for (const box of detectedOutlines) {
+        ctx.strokeRect(
+          box.rx * canvas.width,
+          box.ry * canvas.height,
+          box.rw * canvas.width,
+          box.rh * canvas.height
+        );
+      }
+      ctx.restore();
     }
 
     for (const [sk, reg] of Object.entries(shotProfile.regions)) {
